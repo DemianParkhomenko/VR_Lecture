@@ -21,6 +21,11 @@ function Triangle(v0, v1, v2)
     this.tangent = [];
 }
 
+function QuadVertex(position, texcoord) {
+    this.position = position;
+    this.texcoord = texcoord;
+}
+
 // Constructor
 function Model(name) {
     this.name = name;
@@ -41,17 +46,71 @@ function Model(name) {
         this.count = indices.length;
     }
 
+    this.bindGeometry = function() {
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.iVertexBuffer);
+        gl.vertexAttribPointer(shProgram.iAttribVertex, 3, gl.FLOAT, false, 0, 0);
+        gl.enableVertexAttribArray(shProgram.iAttribVertex);
+
+        if (shProgram.iAttribTexCoord >= 0) {
+            gl.disableVertexAttribArray(shProgram.iAttribTexCoord);
+        }
+
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.iIndexBuffer);
+    }
+
     this.Draw = function() {
 
         //gl.drawArrays(gl.LINE_STRIP, 0, this.count);
+        this.bindGeometry();
+        gl.drawElements(gl.TRIANGLES, this.count, gl.UNSIGNED_SHORT, 0);
+    }
+
+    this.DrawFilled = function() {
+        this.bindGeometry();
         gl.drawElements(gl.TRIANGLES, this.count, gl.UNSIGNED_SHORT, 0);
     }
 
     this.DrawWireframe = function() {
 
-        for (let p=0; p<this.count; p+=3)
-            gl.drawElements(gl.LINE_LOOP, 3, gl.UNSIGNED_SHORT, p);
+        this.bindGeometry();
+        for (let p = 0; p < this.count; p += 3) {
+            gl.drawElements(gl.LINE_LOOP, 3, gl.UNSIGNED_SHORT, p * 2);
+        }
     }
+}
+
+function TexturedQuad(name) {
+    this.name = name;
+    this.iVertexBuffer = gl.createBuffer();
+    this.iTexcoordBuffer = gl.createBuffer();
+    this.iIndexBuffer = gl.createBuffer();
+    this.count = 0;
+
+    this.BufferData = function(vertices, texcoords, indices) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.iVertexBuffer);
+        gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STREAM_DRAW);
+
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.iTexcoordBuffer);
+        gl.bufferData(gl.ARRAY_BUFFER, texcoords, gl.STREAM_DRAW);
+
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.iIndexBuffer);
+        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STREAM_DRAW);
+
+        this.count = indices.length;
+    };
+
+    this.Draw = function() {
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.iVertexBuffer);
+        gl.vertexAttribPointer(shProgram.iAttribVertex, 3, gl.FLOAT, false, 0, 0);
+        gl.enableVertexAttribArray(shProgram.iAttribVertex);
+
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.iTexcoordBuffer);
+        gl.vertexAttribPointer(shProgram.iAttribTexCoord, 2, gl.FLOAT, false, 0, 0);
+        gl.enableVertexAttribArray(shProgram.iAttribTexCoord);
+
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.iIndexBuffer);
+        gl.drawElements(gl.TRIANGLES, this.count, gl.UNSIGNED_SHORT, 0);
+    };
 }
 
 
@@ -117,4 +176,26 @@ function CreateSurfaceData(data)
         data.indicesU16[i*3 + 2] = triangles[i].v2;
     }
 
+}
+
+function CreateWebcamPlaneData(data)
+{
+    data.verticesF32 = new Float32Array([
+        -1, -1, 0,
+         1, -1, 0,
+         1,  1, 0,
+        -1,  1, 0
+    ]);
+
+    data.texcoordsF32 = new Float32Array([
+        0, 0,
+        1, 0,
+        1, 1,
+        0, 1
+    ]);
+
+    data.indicesU16 = new Uint16Array([
+        0, 1, 2,
+        0, 2, 3
+    ]);
 }

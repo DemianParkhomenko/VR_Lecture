@@ -2,9 +2,21 @@
 
 let gl;                         // The webgl context.
 let surface;                    // A surface model
+let webcamPlane;                // Plane that displays the live camera feed
 let shProgram;                  // A shader program
 let spaceball;                  // A SimpleRotator object that lets the user rotate the view by mouse.
 let stereoCam;                  // Object holding stereo camera and its parameters
+let webcamVideo;                // Hidden video element for the webcam stream
+let webcamTexture;               // Texture updated from the webcam stream
+
+const sceneState = {
+    eyeSeparation: 1.4,
+    convergence: 14.0,
+    aspectRatio: 1.0,
+    fov: 45.0,
+    nearClip: 8.0,
+    farClip: 30.0
+};
 
 
 // Constructor
@@ -15,10 +27,13 @@ function ShaderProgram(name, program) {
 
     // Location of the attribute variable in the shader program.
     this.iAttribVertex = -1;
+    this.iAttribTexCoord = -1;
     // Location of the uniform specifying a color for the primitive.
     this.iColor = -1;
     // Location of the uniform matrix representing the combined transformation.
     this.iModelViewProjectionMatrix = -1;
+    this.iUseTexture = -1;
+    this.iSampler = -1;
 
     this.Use = function() {
         gl.useProgram(this.prog);
@@ -26,67 +41,221 @@ function ShaderProgram(name, program) {
 }
 
 
-/* Draws a colored cube, along with a set of coordinate axes.
- * (Note that the use of the above drawPrimitive function is not an efficient
- * way to draw with WebGL.  Here, the geometry is so simple that it doesn't matter.)
- */
-function draw() { 
-    gl.clearColor(0,0,0,1);
+function getControlValue(id, fallback) {
+    const element = document.getElementById(id);
+    if (!element) {
+        return fallback;
+    }
+    const value = Number(element.value);
+    return Number.isFinite(value) ? value : fallback;
+}
+
+
+function updateControlLabels() {
+    const values = [
+        ['eyeSeparation', 'eyeSeparationValue'],
+        ['fov', 'fovValue'],
+        ['nearClip', 'nearClipValue'],
+        ['convergence', 'convergenceValue'],
+        ['farClip', 'farClipValue']
+    ];
+
+    values.forEach(([inputId, valueId]) => {
+        const input = document.getElementById(inputId);
+        const output = document.getElementById(valueId);
+        if (input && output) {
+            output.textContent = input.value;
+        }
+    });
+}
+
+
+function syncSceneStateFromControls() {
+    sceneState.eyeSeparation = getControlValue('eyeSeparation', sceneState.eyeSeparation);
+    sceneState.convergence = getControlValue('convergence', sceneState.convergence);
+    sceneState.fov = getControlValue('fov', sceneState.fov);
+    sceneState.nearClip = getControlValue('nearClip', sceneState.nearClip);
+    sceneState.farClip = Math.max(sceneState.nearClip + 1.0, getControlValue('farClip', sceneState.farClip));
+    sceneState.aspectRatio = gl.canvas.width / gl.canvas.height;
+
+    stereoCam.setParameters(
+        sceneState.convergence,
+        sceneState.eyeSeparation,
+        sceneState.aspectRatio,
+        sceneState.fov,
+        sceneState.nearClip,
+        sceneState.farClip
+    );
+}
+
+
+function resizeCanvasToDisplaySize(canvas) {
+    const displayWidth = Math.floor(canvas.clientWidth * window.devicePixelRatio);
+    const displayHeight = Math.floor(canvas.clientHeight * window.devicePixelRatio);
+
+    if (canvas.width !== displayWidth || canvas.height !== displayHeight) {
+        canvas.width = displayWidth;
+        canvas.height = displayHeight;
+    }
+}
+
+
+function ensureWebcamTexture() {
+    if (!webcamTexture) {
+        webcamTexture = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, webcamTexture);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+        gl.texImage2D(
+            gl.TEXTURE_2D,
+            0,
+            gl.RGBA,
+            1,
+            1,
+            0,
+            gl.RGBA,
+            gl.UNSIGNED_BYTE,
+            new Uint8Array([0, 0, 0, 255])
+        );
+    }
+}
+
+
+function updateWebcamTexture() {
+    if (!webcamVideo || webcamVideo.readyState < webcamVideo.HAVE_CURRENT_DATA) {
+        return;
+    }
+
+    ensureWebcamTexture();
+    gl.bindTexture(gl.TEXTURE_2D, webcamTexture);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, webcamVideo);
+}
+
+
+function drawWebcamPlane(projectionMatrix, eyeMatrix) {
+    if (!webcamTexture) {
+        return;
+    }
+
+    const halfHeight = stereoCam.mConvergence * Math.tan(stereoCam.mFOV / 2.0);
+    const halfWidth = halfHeight * stereoCam.mAspectRatio;
+    const planeScale = m4.scaling(halfWidth, halfHeight, 1.0);
+    const planeTranslate = m4.translation(0, 0, -stereoCam.mConvergence);
+    const planeModel = m4.multiply(planeTranslate, planeScale);
+    const modelView = m4.multiply(eyeMatrix, planeModel);
+
+    gl.uniformMatrix4fv(shProgram.iProjectionMatrix, false, projectionMatrix);
+    gl.uniformMatrix4fv(shProgram.iModelViewMatrix, false, modelView);
+    gl.uniform1i(shProgram.iUseTexture, 1);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, webcamTexture);
+    gl.uniform1i(shProgram.iSampler, 0);
+    webcamPlane.Draw();
+}
+
+
+function drawStereoModel(projectionMatrix, eyeMatrix, sceneMatrix) {
+    const modelTranslate = m4.translation(0, -0.5, -10.0);
+    const rotatedModel = m4.multiply(sceneMatrix, modelTranslate);
+    const modelView = m4.multiply(eyeMatrix, rotatedModel);
+
+    gl.uniformMatrix4fv(shProgram.iProjectionMatrix, false, projectionMatrix);
+    gl.uniformMatrix4fv(shProgram.iModelViewMatrix, false, modelView);
+    gl.uniform1i(shProgram.iUseTexture, 0);
+
+    gl.enable(gl.POLYGON_OFFSET_FILL);
+    gl.polygonOffset(1, 1);
+    gl.uniform4fv(shProgram.iColor, [0.87, 0.87, 0.87, 1.0]);
+    surface.DrawFilled();
+    gl.disable(gl.POLYGON_OFFSET_FILL);
+
+    gl.disable(gl.DEPTH_TEST);
+    gl.uniform4fv(shProgram.iColor, [1.0, 1.0, 1.0, 1.0]);
+    surface.DrawWireframe();
+    gl.enable(gl.DEPTH_TEST);
+}
+
+
+function drawEye(isLeft, sceneMatrix) {
+    const projectionMatrix = isLeft ? stereoCam.calcLeftFrustum() : stereoCam.calcRightFrustum();
+    const eyeMatrix = isLeft ? stereoCam.getLeftEyeTranslation() : stereoCam.getRightEyeTranslation();
+
+    drawWebcamPlane(projectionMatrix, eyeMatrix);
+    drawStereoModel(projectionMatrix, eyeMatrix, sceneMatrix);
+}
+
+
+function draw() {
+    resizeCanvasToDisplaySize(gl.canvas);
+    gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
+    syncSceneStateFromControls();
+    updateWebcamTexture();
+    const sceneMatrix = spaceball.getViewMatrix();
+
+    gl.clearColor(0.03, 0.03, 0.05, 1.0);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    
-    /* Set the values of the projection transformation */
-    //let projection = m4.perspective(Math.PI/8, 1, 8, 12);
-    
-    /* Get the view matrix from the SimpleRotator object.*/
-    let modelView = spaceball.getViewMatrix();
 
-    let rotateToPointZero = m4.axisRotation([0.707,0.707,0], 0.7);
-    let translateToPointZero = m4.translation(0,0,-10);
-
-    // The FIRST PASS (for the left eye)
-
-    let matrLeftFrustum = stereoCam.calcLeftFrustum();
-    gl.uniformMatrix4fv(shProgram.iProjectionMatrix, false, matrLeftFrustum);
-
-    let translateLeftEye = m4. translation(stereoCam.eyeSeparation/2, 0, 0);
-
-    let matAccum0 = m4.multiply(rotateToPointZero, modelView );
-    let matAccum1 = m4.multiply(translateLeftEye, matAccum0 );
-    let matAccum2 = m4.multiply(translateToPointZero, matAccum1 );
-        
-    /* Multiply the projection matrix times the modelview matrix to give the
-       combined transformation matrix, and send that to the shader program. */
-    // let modelViewProjection = m4.multiply(projection, matAccum1 );
-
-    gl.uniformMatrix4fv(shProgram.iModelViewMatrix, false, matAccum2 );
-    
     gl.colorMask(true, false, false, true);
-    gl.uniform4fv(shProgram.iColor, [1,1,1,1] );
-    surface.Draw();
-
-    // The SECOND PASS (for the right eye)
+    drawEye(true, sceneMatrix);
 
     gl.clear(gl.DEPTH_BUFFER_BIT);
 
-    let matrRightFrustum = stereoCam.calcRightFrustum();
-    gl.uniformMatrix4fv(shProgram.iProjectionMatrix, false, matrRightFrustum);
-
-    let translateRightEye = m4. translation(-stereoCam.eyeSeparation/2, 0, 0);
-
-    matAccum0 = m4.multiply(rotateToPointZero, modelView );
-    matAccum1 = m4.multiply(translateRightEye, matAccum0 );
-    matAccum2 = m4.multiply(translateToPointZero, matAccum1 );
-
-    gl.uniformMatrix4fv(shProgram.iModelViewMatrix, false, matAccum2 );
-
     gl.colorMask(false, true, true, true);
-    gl.uniform4fv(shProgram.iColor, [1,1,1,1] );
-    surface.Draw();
+    drawEye(false, sceneMatrix);
 
     gl.colorMask(true, true, true, true);
 }
 
 
+function animate() {
+    draw();
+    requestAnimationFrame(animate);
+}
+
+
+function setupControls() {
+    const controlIds = ['eyeSeparation', 'convergence', 'fov', 'nearClip', 'farClip'];
+    controlIds.forEach((id) => {
+        const element = document.getElementById(id);
+        if (element) {
+            element.addEventListener('input', updateControlLabels);
+        }
+    });
+
+    updateControlLabels();
+}
+
+
+async function setupWebcam() {
+    webcamVideo = document.getElementById('webcam');
+    if (!webcamVideo || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        const message = document.getElementById('camera-status');
+        if (message) {
+            message.textContent = 'Webcam unavailable in this browser or context.';
+        }
+        return;
+    }
+
+    try {
+        const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        webcamVideo.srcObject = stream;
+        await webcamVideo.play();
+        ensureWebcamTexture();
+        const message = document.getElementById('camera-status');
+        if (message) {
+            message.textContent = 'Webcam stream active.';
+        }
+    } catch (error) {
+        const message = document.getElementById('camera-status');
+        if (message) {
+            message.textContent = 'Camera access was denied or unavailable.';
+        }
+    }
+}
 
 /* Initialize the WebGL context. Called from init() */
 function initGL() {
@@ -96,9 +265,12 @@ function initGL() {
     shProgram.Use();
 
     shProgram.iAttribVertex              = gl.getAttribLocation(prog, "vertex");
+    shProgram.iAttribTexCoord            = gl.getAttribLocation(prog, "texcoord");
     shProgram.iModelViewMatrix           = gl.getUniformLocation(prog, "ModelViewMatrix");
     shProgram.iProjectionMatrix          = gl.getUniformLocation(prog, "ProjectionMatrix");
     shProgram.iColor                     = gl.getUniformLocation(prog, "color");
+    shProgram.iUseTexture                = gl.getUniformLocation(prog, "useTexture");
+    shProgram.iSampler                   = gl.getUniformLocation(prog, "sampler");
 
     let data = {};
     
@@ -107,16 +279,22 @@ function initGL() {
     surface = new Model('Surface');
     surface.BufferData(data.verticesF32, data.indicesU16);
 
+    let webcamData = {};
+    CreateWebcamPlaneData(webcamData);
+    webcamPlane = new TexturedQuad('WebcamPlane');
+    webcamPlane.BufferData(webcamData.verticesF32, webcamData.texcoordsF32, webcamData.indicesU16);
+
     stereoCam = new StereoCamera(
-        .7,     // decimeters
-        14.0,   // decimeters
-        1.3,    // aspect ratio of canvas
-        0.4,    // radians
-        8.0,    // decimeters
-        20.0    // decimeters
+        sceneState.convergence,
+        sceneState.eyeSeparation,
+        1.0,
+        sceneState.fov,
+        sceneState.nearClip,
+        sceneState.farClip
     );
 
     gl.enable(gl.DEPTH_TEST);
+    gl.uniform1i(shProgram.iUseTexture, 0);
 }
 
 
@@ -178,7 +356,9 @@ function init() {
         return;
     }
 
-    spaceball = new TrackballRotator(canvas, draw, 0);
+    setupControls();
+    spaceball = new TrackballRotator(canvas, null, 0);
 
-    draw();
+    setupWebcam();
+    animate();
 }

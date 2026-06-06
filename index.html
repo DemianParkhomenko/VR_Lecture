@@ -4,8 +4,132 @@
 
 <title>PA#1</title>
 <style>
+    :root {
+        color-scheme: light;
+        --page-bg: #eef1f6;
+        --panel-bg: rgba(255, 255, 255, 0.78);
+        --panel-border: rgba(51, 65, 85, 0.12);
+        --accent: #6f42c1;
+        --accent-strong: #4b2e83;
+        --text: #1f2937;
+        --muted: #5b6472;
+    }
+
+    * {
+        box-sizing: border-box;
+    }
+
     body {
-        background-color: #EEEEEE;
+        margin: 0;
+        font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        color: var(--text);
+        background:
+            radial-gradient(circle at top left, rgba(111, 66, 193, 0.22), transparent 30%),
+            radial-gradient(circle at top right, rgba(16, 185, 129, 0.14), transparent 24%),
+            linear-gradient(180deg, #f7f8fb 0%, var(--page-bg) 100%);
+    }
+
+    .page {
+        display: grid;
+        grid-template-columns: minmax(300px, 360px) minmax(0, 1fr);
+        min-height: 100vh;
+    }
+
+    .sidebar {
+        padding: 24px;
+        background: var(--panel-bg);
+        border-right: 1px solid var(--panel-border);
+        backdrop-filter: blur(18px);
+    }
+
+    .eyebrow {
+        text-transform: uppercase;
+        letter-spacing: 0.16em;
+        font-size: 12px;
+        color: var(--accent-strong);
+        margin: 0 0 10px;
+    }
+
+    h1 {
+        margin: 0 0 12px;
+        font-size: 32px;
+        line-height: 1.05;
+    }
+
+    .summary {
+        margin: 0 0 22px;
+        color: var(--muted);
+        line-height: 1.5;
+    }
+
+    .card {
+        border: 1px solid var(--panel-border);
+        border-radius: 18px;
+        background: rgba(255, 255, 255, 0.7);
+        padding: 16px;
+        box-shadow: 0 12px 30px rgba(15, 23, 42, 0.08);
+        margin-bottom: 16px;
+    }
+
+    .control {
+        margin-bottom: 14px;
+    }
+
+    .control label {
+        display: flex;
+        justify-content: space-between;
+        gap: 12px;
+        font-size: 14px;
+        font-weight: 600;
+        margin-bottom: 6px;
+    }
+
+    .control input[type="range"] {
+        width: 100%;
+        accent-color: var(--accent);
+    }
+
+    .status {
+        font-size: 13px;
+        color: var(--muted);
+        line-height: 1.45;
+        margin: 0;
+    }
+
+    .stage {
+        padding: 24px;
+        display: grid;
+        place-items: center;
+    }
+
+    .canvas-shell {
+        width: min(100%, 980px);
+        border-radius: 24px;
+        overflow: hidden;
+        background: rgba(4, 6, 15, 0.82);
+        border: 1px solid rgba(148, 163, 184, 0.2);
+        box-shadow: 0 30px 60px rgba(15, 23, 42, 0.18);
+    }
+
+    canvas {
+        display: block;
+        width: 100%;
+        height: auto;
+    }
+
+    .hidden-video {
+        display: none;
+    }
+
+    @media (max-width: 900px) {
+        .page {
+            grid-template-columns: 1fr;
+        }
+
+        .sidebar {
+            border-right: 0;
+            border-bottom: 1px solid var(--panel-border);
+        }
     }
 </style>
 
@@ -19,15 +143,52 @@
 </head>
 <body onload="init()">
 
-<h2>A Cube with "Trackball" Mouse Rotation</h2>
+<div class="page">
+    <aside class="sidebar">
+        <p class="eyebrow">PA #1 stereo rendering</p>
+        <h1>Anaglyphic stereo scene</h1>
+        <p class="summary">
+            Drag on the canvas to rotate the model around its center. Use the controls to tune the stereo
+            camera and keep the webcam feed on the zero-parallax plane.
+        </p>
 
-<p id="message">Drag your mouse on the cube to rotate it.<br>
-(On a touch screen, you can use your finger.)</p>
+        <section class="card">
+            <div class="control">
+                <label for="eyeSeparation"><span>Eye separation</span><span id="eyeSeparationValue"></span></label>
+                <input id="eyeSeparation" type="range" min="0.2" max="4" step="0.05" value="1.4">
+            </div>
+            <div class="control">
+                <label for="fov"><span>Field of view</span><span id="fovValue"></span></label>
+                <input id="fov" type="range" min="20" max="90" step="1" value="45">
+            </div>
+            <div class="control">
+                <label for="nearClip"><span>Near clipping</span><span id="nearClipValue"></span></label>
+                <input id="nearClip" type="range" min="1" max="20" step="0.5" value="8">
+            </div>
+            <div class="control">
+                <label for="convergence"><span>Convergence distance</span><span id="convergenceValue"></span></label>
+                <input id="convergence" type="range" min="5" max="40" step="0.5" value="14">
+            </div>
+            <div class="control">
+                <label for="farClip"><span>Far clipping</span><span id="farClipValue">30</span></label>
+                <input id="farClip" type="range" min="20" max="120" step="1" value="30">
+            </div>
+        </section>
 
+        <section class="card">
+            <p class="status" id="camera-status">Requesting webcam access.</p>
+            <p class="status">Use red-cyan anaglyph glasses for the final presentation screenshot and video.</p>
+        </section>
+    </aside>
 
-<div id="canvas-holder">
-   <canvas width="600" height="600" id="webglcanvas" style="background-color:red"></canvas>
+    <main class="stage">
+        <div class="canvas-shell" id="canvas-holder">
+            <canvas width="960" height="720" id="webglcanvas"></canvas>
+        </div>
+    </main>
 </div>
+
+<video id="webcam" class="hidden-video" autoplay muted playsinline></video>
 
 
 </body></html>
